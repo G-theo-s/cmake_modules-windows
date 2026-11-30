@@ -270,7 +270,9 @@ def declareISPCAttributeKey(data, attr, ns):
     if keyType != 'UNKNOWN_ATTR_TYPE':
         text = ('namespace ' + ns + ' { extern AttributeKey<%s> %s;' %
                  (data['type'], attr) + ' }\n')
-        text += ('%s *%s = (%s *) &%s::%s;\n' %
+        # extern "C": ISPC refers to this global by its plain name. Itanium C++ does not
+        # mangle global variables, but the MSVC ABI does (Windows), so give it C linkage.
+        text += ('extern "C" %s *%s = (%s *) &%s::%s;\n' %
                  (keyType, attr, keyType, ns, attr))
     else:
         text = ''

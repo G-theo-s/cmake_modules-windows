@@ -5,7 +5,7 @@ find_path(Microhttpd_INCLUDE_DIRS
   NAMES microhttpd.h
   HINTS $ENV{LIBMICROHTTPD_ROOT}/include /usr/include)
 find_library(Microhttpd_LIBRARY
-  NAMES microhttpd
+  NAMES microhttpd libmicrohttpd-dll # the latter: the Windows DLL build's import library
   HINTS $ENV{LIBMICROHTTPD_ROOT}/lib /lib64)
 
 mark_as_advanced(Microhttpd_INCLUDE_DIR Microhttpd_LIBRARY)

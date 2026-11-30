@@ -3,6 +3,30 @@
 
 include(OMR_Platform)
 
+# Windows: keep Linux DSO file names (rdl2's Dso loader looks for <Class>.so / <Class>.so.proxy and
+# LoadLibrary accepts any extension), build them next to their sources (not in the shared bin/),
+# give each proxy its own import library (both would otherwise write <Class>.lib), and copy instead
+# of symlinking into rdl2dso/ (symlinks need a privilege on Windows).
+if(WIN32)
+    # ispc_dso_generate is a Python script without extension: Windows cannot run it directly.
+    set(_omr_dso_gen_launcher ${PYTHON_EXECUTABLE})
+    if(NOT _omr_dso_gen_launcher)
+        find_package(Python COMPONENTS Interpreter REQUIRED)
+        set(_omr_dso_gen_launcher ${Python_EXECUTABLE})
+    endif()
+    set(_omr_dso_link copy_if_different)
+else()
+    set(_omr_dso_link create_symlink)
+endif()
+function(_omr_dso_windows_props target proxy dsoName)
+    if(WIN32)
+        set_target_properties(${target} PROPERTIES SUFFIX ".so"
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        set_target_properties(${proxy} PROPERTIES ARCHIVE_OUTPUT_NAME ${dsoName}_proxy
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    endif()
+endfunction()
+
 function(Moonray_dso_cxx_compile_options target)
     if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         target_compile_options(${target}
@@ -216,7 +240,9 @@ function(Moonray_dso_cxx_compile_features target)
 endfunction()
 
 function(Moonray_dso_link_options target)
-    if(NOT IsDarwinPlatform)
+    if(WIN32)
+        # (the GNU -Wl,... flags below do not apply to lld-link/link.exe)
+    elseif(NOT IsDarwinPlatform)
         target_link_options(${target}
             PRIVATE
                 -Wl,--enable-new-dtags              # Use RUNPATH instead of RPATH
@@ -286,6 +312,7 @@ function(moonray_dso_simple targetName)
     # proxy dso
     set_target_properties(${targetName}_proxy PROPERTIES
         PREFIX "" OUTPUT_NAME ${dsoName} SUFFIX ".so.proxy")
+    _omr_dso_windows_props(${targetName} ${targetName}_proxy ${dsoName})
     target_sources(${targetName}_proxy PRIVATE ${attrs})
     target_include_directories(${targetName}_proxy PRIVATE ${includeDir})
     target_link_libraries(${targetName}_proxy PUBLIC SceneRdl2::scene_rdl2)
@@ -307,7 +334,6 @@ function(moonray_dso_simple targetName)
            --in $<TARGET_FILE:${targetName}_proxy>
            --out ${CMAKE_CURRENT_BINARY_DIR}/${dsoName}.json
            DEPENDS ${targetName}_proxy
-           BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${dsoName}.json
            VERBATIM
            )
        add_custom_target(coredata_${targetName} ALL DEPENDS
@@ -316,8 +342,8 @@ function(moonray_dso_simple targetName)
        # copy resulting DSOs to <build>/rdl2dso dir to be found by tests
        add_custom_command(TARGET ${targetName} POST_BUILD
            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/rdl2dso
-           COMMAND ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE:${targetName}> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${targetName}>
-           COMMAND ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE:${targetName}_proxy> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${targetName}_proxy>
+           COMMAND ${CMAKE_COMMAND} -E ${_omr_dso_link} $<TARGET_FILE:${targetName}> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${targetName}>
+           COMMAND ${CMAKE_COMMAND} -E ${_omr_dso_link} $<TARGET_FILE:${targetName}_proxy> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${targetName}_proxy>
        )
    endif()
 
@@ -325,10 +351,12 @@ function(moonray_dso_simple targetName)
         install(TARGETS ${targetName} COMPONENT ${targetName}
             LIBRARY DESTINATION ${RDL2DSO_INSTALL_DIR}
             NAMELINK_SKIP
+            RUNTIME DESTINATION ${RDL2DSO_INSTALL_DIR}  # Windows: a DLL is a RUNTIME artifact
             )
         install(TARGETS ${targetName}_proxy COMPONENT ${targetName}
             LIBRARY DESTINATION ${RDL2DSO_INSTALL_DIR}
             NAMELINK_SKIP
+            RUNTIME DESTINATION ${RDL2DSO_INSTALL_DIR}  # Windows: a DLL is a RUNTIME artifact
             )
         if (NOT ARG_TEST_DSO)
             install(FILES ${CMAKE_CURRENT_BINARY_DIR}/${dsoName}.json
@@ -406,10 +434,11 @@ function(moonray_ispc_dso name)
         COMMAND
             ${CMAKE_COMMAND} -E make_directory ${genDir}
         COMMAND
-            ${ISPC_DSO_GEN_SCRIPT} ${jsonSrc}
+            ${_omr_dso_gen_launcher} ${ISPC_DSO_GEN_SCRIPT} ${jsonSrc}
             -o ${genDir} -i ${jsonIncludeDir}
         DEPENDS
             ${jsonSrc}
+            ${ISPC_DSO_GEN_SCRIPT}
         WORKING_DIRECTORY
             ${CMAKE_CURRENT_LIST_DIR}
         COMMENT
@@ -439,7 +468,7 @@ function(moonray_ispc_dso name)
     file(RELATIVE_PATH relBinDir ${CMAKE_BINARY_DIR} ${genDir})
     set_target_properties(${objLib} PROPERTIES
         ISPC_HEADER_SUFFIX _ispc_stubs.h
-        ISPC_HEADER_DIRECTORY /${relBinDir}
+        ISPC_HEADER_DIRECTORY ${OMR_ISPC_HEADER_ROOT}/${relBinDir}
         ISPC_INSTRUCTION_SETS ${GLOBAL_ISPC_INSTRUCTION_SETS}
         LINKER_LANGUAGE CXX
     )
@@ -488,6 +517,7 @@ function(moonray_ispc_dso name)
     add_library(${name}_proxy SHARED "")
     set_target_properties(${name}_proxy PROPERTIES
         PREFIX "" OUTPUT_NAME ${name} SUFFIX ".so.proxy")
+    _omr_dso_windows_props(${name} ${name}_proxy ${name})
     target_compile_features(${name}_proxy
         PRIVATE cxx_std_17)
     target_sources(${name}_proxy PRIVATE ${genDir}/attributes.cc)
@@ -511,8 +541,8 @@ function(moonray_ispc_dso name)
        set(proxyDsoPath "${CMAKE_CURRENT_BINARY_DIR}/${configDir}/${name}.so.proxy")
        add_custom_command(TARGET ${name} POST_BUILD
            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/rdl2dso
-           COMMAND ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE:${name}> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${name}>
-           COMMAND ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE:${name}_proxy> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${name}_proxy>
+           COMMAND ${CMAKE_COMMAND} -E ${_omr_dso_link} $<TARGET_FILE:${name}> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${name}>
+           COMMAND ${CMAKE_COMMAND} -E ${_omr_dso_link} $<TARGET_FILE:${name}_proxy> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${name}_proxy>
            COMMAND rdl2_json_exporter --dso_path ${CMAKE_CURRENT_BINARY_DIR}/${configDir}
                --in ${proxyDsoPath}
                --out ${CMAKE_CURRENT_BINARY_DIR}/${name}.json
@@ -525,10 +555,12 @@ function(moonray_ispc_dso name)
         install(TARGETS ${name} COMPONENT ${name}
             LIBRARY DESTINATION ${RDL2DSO_INSTALL_DIR}
             NAMELINK_SKIP
+            RUNTIME DESTINATION ${RDL2DSO_INSTALL_DIR}  # Windows: a DLL is a RUNTIME artifact
         )
         install(TARGETS ${name}_proxy COMPONENT ${name}
             LIBRARY DESTINATION ${RDL2DSO_INSTALL_DIR}
             NAMELINK_SKIP
+            RUNTIME DESTINATION ${RDL2DSO_INSTALL_DIR}  # Windows: a DLL is a RUNTIME artifact
         )
         if (NOT ARG_TEST_DSO)
             install(FILES ${CMAKE_CURRENT_BINARY_DIR}/${name}.json
