@@ -7,16 +7,19 @@ include(OMR_Platform)
 # LoadLibrary accepts any extension), build them next to their sources (not in the shared bin/),
 # give each proxy its own import library (both would otherwise write <Class>.lib), and copy instead
 # of symlinking into rdl2dso/ (symlinks need a privilege on Windows).
+# Cached so the functions below see them from any directory, including ones that call them without
+# including this module.
 if(WIN32)
     # ispc_dso_generate is a Python script without extension: Windows cannot run it directly.
-    set(_omr_dso_gen_launcher ${PYTHON_EXECUTABLE})
-    if(NOT _omr_dso_gen_launcher)
+    set(_omr_launcher ${PYTHON_EXECUTABLE})
+    if(NOT _omr_launcher)
         find_package(Python COMPONENTS Interpreter REQUIRED)
-        set(_omr_dso_gen_launcher ${Python_EXECUTABLE})
+        set(_omr_launcher ${Python_EXECUTABLE})
     endif()
-    set(_omr_dso_link copy_if_different)
+    set(_omr_dso_gen_launcher ${_omr_launcher} CACHE INTERNAL "")
+    set(_omr_dso_link copy_if_different CACHE INTERNAL "")
 else()
-    set(_omr_dso_link create_symlink)
+    set(_omr_dso_link create_symlink CACHE INTERNAL "")
 endif()
 function(_omr_dso_windows_props target proxy dsoName)
     if(WIN32)
@@ -345,6 +348,8 @@ function(moonray_dso_simple targetName)
            COMMAND ${CMAKE_COMMAND} -E ${_omr_dso_link} $<TARGET_FILE:${targetName}> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${targetName}>
            COMMAND ${CMAKE_COMMAND} -E ${_omr_dso_link} $<TARGET_FILE:${targetName}_proxy> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${targetName}_proxy>
        )
+       # for build steps that load every DSO in <build>/rdl2dso
+       set_property(GLOBAL APPEND PROPERTY MOONRAY_RDL2DSO_TARGETS ${targetName} ${targetName}_proxy)
    endif()
 
     if (NOT ARG_SKIP_INSTALL)
@@ -549,6 +554,7 @@ function(moonray_ispc_dso name)
            COMMENT "Creating symlinks and generating JSON metadata for ${name}"
            VERBATIM
        )
+       set_property(GLOBAL APPEND PROPERTY MOONRAY_RDL2DSO_TARGETS ${name} ${name}_proxy)
    endif()
 
     if (NOT ARG_SKIP_INSTALL)
