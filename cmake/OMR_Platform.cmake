@@ -68,6 +68,18 @@ if(IsDarwinPlatform)
     set(GLOBAL_ISPC_FLAGS -D__aarch64__ -D__APPLE__ -D__ARM_NEON__)
     set(GLOBAL_ISPC_INSTRUCTION_SETS neon-i32x4)
     set(CMAKE_OSX_ARCHITECTURES arm64)
+
+    # scene_rdl2's Platform.h defines __SSE3__/__SSE4_2__ etc on aarch64 to
+    # drive sse2neon emulation, which makes OIIO's headers include x86 intrinsics headers.
+    # Manually disable these headers here, instead of having to add this in every file that includes OIIO.
+    list(APPEND GLOBAL_COMPILE_DEFINITIONS
+        __IMMINTRIN_H=
+        __NMMINTRIN_H=
+        OIIO_NO_SSE=1
+        OIIO_NO_AVX=1
+        OIIO_NO_AVX2=1
+    )
+
 elseif(IsWindowsPlatform)
     set(GLOBAL_CPP_FLAGS __AVX__)
     set(GLOBAL_LINK_FLAGS "")
@@ -81,6 +93,45 @@ else() # Linux
 endif()
 
 # ================================================
+# ISPC headers
+# ================================================
+# Prefix of the ISPC_HEADER_DIRECTORY paths, which start with a slash and are relative to the build folder:
+# on Windows such a path would start at the root of the drive.
+if(IsWindowsPlatform)
+    set(OMR_ISPC_HEADER_ROOT "${CMAKE_BINARY_DIR}")
+else()
+    set(OMR_ISPC_HEADER_ROOT "")
+endif()
+
+# ================================================
+# Directory links
+# ================================================
+# Links a directory in the build tree: a symbolic link, or on Windows, where that needs a privilege, a
+# junction. A relative target is relative to the folder of the link.
+function(omr_create_dir_link target link)
+    if(NOT IsWindowsPlatform)
+        file(CREATE_LINK "${target}" "${link}" SYMBOLIC)
+        return()
+    endif()
+    get_filename_component(linkDir "${link}" DIRECTORY)
+    get_filename_component(resolved "${target}" ABSOLUTE BASE_DIR "${linkDir}")
+    file(MAKE_DIRECTORY "${resolved}")
+    if(EXISTS "${link}" OR IS_SYMLINK "${link}")
+        file(REMOVE "${link}")
+        if(IS_DIRECTORY "${link}")
+            execute_process(COMMAND cmd /c rmdir "${link}")
+        endif()
+    endif()
+    file(TO_NATIVE_PATH "${link}" nativeLink)
+    file(TO_NATIVE_PATH "${resolved}" nativeTarget)
+    execute_process(COMMAND cmd /c mklink /J "${nativeLink}" "${nativeTarget}"
+                    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE error)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "omr_create_dir_link: junction ${link} -> ${resolved} failed: ${error}")
+    endif()
+endfunction()
+
+# ================================================
 # Options
 # ================================================
 if(IsLinuxPlatform)
@@ -91,5 +142,6 @@ elseif(IsDarwinPlatform)
     option(MOONRAY_USE_METAL "Whether to enable XPU mode and OIDN Metal denoising" YES)
 endif()
 
-
-
+if(CMAKE_CXX_COMPILER_LOADED)
+    include(OMR_Atomic)
+endif()

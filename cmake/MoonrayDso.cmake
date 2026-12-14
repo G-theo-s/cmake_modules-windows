@@ -3,6 +3,10 @@
 
 include(OMR_Platform)
 
+if (NOT TARGET all_moonray_dsos)
+    add_custom_target(all_moonray_dsos)
+endif()
+
 # Windows: keep Linux DSO file names (rdl2's Dso loader looks for <Class>.so / <Class>.so.proxy and
 # LoadLibrary accepts any extension), build them next to their sources (not in the shared bin/),
 # give each proxy its own import library (both would otherwise write <Class>.lib), and copy instead
@@ -348,8 +352,6 @@ function(moonray_dso_simple targetName)
            COMMAND ${CMAKE_COMMAND} -E ${_omr_dso_link} $<TARGET_FILE:${targetName}> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${targetName}>
            COMMAND ${CMAKE_COMMAND} -E ${_omr_dso_link} $<TARGET_FILE:${targetName}_proxy> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${targetName}_proxy>
        )
-       # for build steps that load every DSO in <build>/rdl2dso
-       set_property(GLOBAL APPEND PROPERTY MOONRAY_RDL2DSO_TARGETS ${targetName} ${targetName}_proxy)
    endif()
 
     if (NOT ARG_SKIP_INSTALL)
@@ -368,6 +370,11 @@ function(moonray_dso_simple targetName)
                 COMPONENT ${targetName} DESTINATION coredata
                 )
         endif()
+    endif()
+
+    add_dependencies(all_moonray_dsos ${targetName} ${targetName}_proxy)
+    if (TARGET coredata_${targetName})
+        add_dependencies(all_moonray_dsos coredata_${targetName})
     endif()
 endfunction()
 
@@ -554,7 +561,6 @@ function(moonray_ispc_dso name)
            COMMENT "Creating symlinks and generating JSON metadata for ${name}"
            VERBATIM
        )
-       set_property(GLOBAL APPEND PROPERTY MOONRAY_RDL2DSO_TARGETS ${name} ${name}_proxy)
    endif()
 
     if (NOT ARG_SKIP_INSTALL)
@@ -574,5 +580,7 @@ function(moonray_ispc_dso name)
             )
         endif()
     endif()
+
+    add_dependencies(all_moonray_dsos ${name} ${name}_proxy)
 endfunction()
 
